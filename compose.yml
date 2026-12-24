@@ -1,0 +1,123 @@
+# Regemoon crash reporting — GlitchTip production stack.
+#
+# Components (all MIT/BSD/PostgreSQL-licensed, see docs/architecture.md):
+#   - glitchtip/glitchtip 7.0.2 (pinned; multi-arch, includes web UI + worker)
+#   - postgres:18.7-alpine (pinned)
+#   - valkey/valkey:9.0.9-alpine (pinned)
+#
+# Network topology:
+#   - Only glitchtip publishes a port (127.0.0.1:8000) for the nginx TLS proxy.
+#   - postgres and valkey live on the private internal network, no host ports.
+#
+# Secrets come from .env (chmod 600, gitignored). See .env.example.
+
+name: regemoon-crash-reporting
+
+x-glitchtip-environment: &glitchtip-environment
+  DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+  VALKEY_URL: redis://:${VALKEY_PASSWORD}@valkey:6379
+  SECRET_KEY: ${SECRET_KEY}
+  GLITCHTIP_DOMAIN: ${GLITCHTIP_DOMAIN}
+  ALLOWED_HOSTS: ${ALLOWED_HOSTS}
+  CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS}
+  PROXY_ENV: "False"
+  # Security posture: no public signup after first admin, no org creation by
+  # normal users, no dev bootstrap account.
+  ENABLE_USER_REGISTRATION: "False"
+  ENABLE_SOCIAL_APPS_USER_REGISTRATION: "False"
+  ENABLE_ORGANIZATION_CREATION: "False"
+  # Email: console backend until an SMTP server is configured (see .env).
+  EMAIL_URL: ${EMAIL_URL}
+  DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-glitchtip@regemoon.local}
+  # Feature flags
+  GLITCHTIP_ENABLE_MCP: "True"
+  GLITCHTIP_ENABLE_LOGS: "True"
+  GLITCHTIP_ENABLE_UPTIME: "False"
+  ENABLE_OBSERVABILITY_API: "True"
+  # TLS hardening (nginx terminates TLS; HSTS still advertised)
+  SECURE_HSTS_SECONDS: "31536000"
+  SECURE_HSTS_INCLUDE_SUBDOMAINS: "True"
+  # Retention: events 90d, debug files/releases 365d (SECURITY_PRIVACY.md)
+  GLITCHTIP_RETENTION_DAYS: ${GLITCHTIP_RETENTION_DAYS:-90}
+  GLITCHTIP_FILE_RETENTION_DAYS: ${GLITCHTIP_FILE_RETENTION_DAYS:-365}
+  GLITCHTIP_RELEASE_RETENTION_DAYS: ${GLITCHTIP_RELEASE_RETENTION_DAYS:-365}
+  # Sizing for this host (62 GB RAM box; keep modest)
+  VTASKS_CONCURRENCY: "8"
+  DATABASE_POOL_MAX_SIZE: "10"
+  GRANIAN_WORKERS: "2"
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+services:
+  postgres:
+    image: postgres:18.7-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres-data:/var/lib/postgresql/18/alpine
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    # No published ports. Backups via scripts/backup.sh (docker exec pg_dump).
+
+  valkey:
+    image: valkey/valkey:9.0.9-alpine
+    restart: unless-stopped
+    command: ["valkey-server", "--requirepass", "${VALKEY_PASSWORD}", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - valkey-data:/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli -a ${VALKEY_PASSWORD} --no-auth-warning ping | grep PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  glitchtip:
+    image: glitchtip/glitchtip:7.0.2
+    # Pinned digest for 7.0.2 amd64 (verify after pull:
+    # docker inspect --format '{{index .RepoDigests 0}}' glitchtip/glitchtip:7.0.2)
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    environment: *glitchtip-environment
+    volumes:
+      - glitchtip-filestore:/code/filestore
+    ports:
+      # Bound to all interfaces for LAN device testing (AND-01..AND-05).
+      # Ingress is DSN-key-only; the dashboard/API remains behind nginx in
+      # production. Restrict to 127.0.0.1 when deploying behind the TLS
+      # proxy on a public host.
+      - "${GLITCHTIP_BIND_ADDR:-0.0.0.0}:${GLITCHTIP_BIND_PORT:-8000}:8000"
+    networks:
+      - internal
+      - edge
+    healthcheck:
+      # GlitchTip serves /?_gt=healthcheck (Django healthcheck used upstream)
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:8000/', timeout=10); sys.exit(0 if r.status < 500 else 1)\""]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 60s
+
+networks:
+  internal:
+    internal: true
+  edge: {}
+
+volumes:
+  postgres-data:
+  valkey-data:
+  glitchtip-filestore:

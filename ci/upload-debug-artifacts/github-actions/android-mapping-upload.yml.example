@@ -1,0 +1,55 @@
+# Example GitHub Actions wiring for Regemoon crash-reporting DIF upload.
+# Self-hosted runner required (GlitchTip is on the internal network).
+# Copy to .github/workflows/android-mapping-upload.yml and adjust paths.
+name: android-mapping-upload
+on:
+  workflow_dispatch:
+    inputs:
+      mapping_path:
+        description: Path to the INTERMEDIATES mapping.txt
+        required: true
+      apk_path:
+        description: Path to the built APK
+        required: true
+      version_name:
+        required: true
+      version_code:
+        required: true
+
+jobs:
+  upload-dif:
+    runs-on: [self-hosted, linux]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Upload R8 mapping DIF to GlitchTip
+        env:
+          GLITCHTIP_URL: ${{ vars.GLITCHTIP_URL }}
+          GLITCHTIP_TOKEN: ${{ secrets.GLITCHTIP_CI_TOKEN }}
+        run: |
+          ci/upload-debug-artifacts/upload-android-mapping.sh \
+            "${{ inputs.mapping_path }}"
+
+      - name: Generate release manifest
+        env:
+          GLITCHTIP_TOKEN: ${{ secrets.GLITCHTIP_CI_TOKEN }}
+        run: |
+          scripts/generate-release-manifest.sh \
+            "${{ inputs.apk_path }}" \
+            "${{ inputs.mapping_path }}" \
+            release-artifacts \
+            "${{ inputs.version_name }}" \
+            "${{ inputs.version_code }}"
+
+      - name: Archive artifacts + manifest
+        run: |
+          tar czf regemoon-release-${{ inputs.version_code }}.tar.gz \
+            "${{ inputs.apk_path }}" "${{ inputs.mapping_path }}" release-artifacts/
+          sha256sum regemoon-release-${{ inputs.version_code }}.tar.gz > regemoon-release-${{ inputs.version_code }}.tar.gz.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: regemoon-release-${{ inputs.version_code }}
+          path: |
+            regemoon-release-${{ inputs.version_code }}.tar.gz
+            regemoon-release-${{ inputs.version_code }}.tar.gz.sha256

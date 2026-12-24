@@ -1,0 +1,35 @@
+# Example GitLab CI wiring for Regemoon crash-reporting DIF upload.
+# Requires a self-hosted runner with network access to GlitchTip, and a
+# masked CI/CD variable GLITCHTIP_CI_TOKEN (project:write scope).
+# Copy the job into your .gitlab-ci.yml.
+
+stages:
+  - build
+  - symbolication
+
+android-mapping-upload:
+  stage: symbolication
+  tags: [self-hosted, linux]
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^release\//
+  script:
+    # IMPORTANT: use the INTERMEDIATES mapping, not outputs/mapping.
+    - ./ci/upload-debug-artifacts/upload-android-mapping.sh
+        app/build/intermediates/mapping/prodRelease/minifyProdReleaseWithR8/mapping.txt
+        --project aigate-android
+    - ./scripts/generate-release-manifest.sh
+        app/build/outputs/apk/prod/release/app-prod-release.apk
+        app/build/intermediates/mapping/prodRelease/minifyProdReleaseWithR8/mapping.txt
+        release-artifacts
+        "$CI_COMMIT_TAG"
+        "$CI_PIPELINE_IID"
+    - tar czf "regemoon-release-$CI_PIPELINE_IID.tar.gz"
+        app/build/outputs/apk/prod/release/app-prod-release.apk
+        app/build/intermediates/mapping/prodRelease/minifyProdReleaseWithR8/mapping.txt
+        release-artifacts/
+    - sha256sum "regemoon-release-$CI_PIPELINE_IID.tar.gz" > "regemoon-release-$CI_PIPELINE_IID.tar.gz.sha256"
+  artifacts:
+    paths:
+      - regemoon-release-*.tar.gz
+      - regemoon-release-*.tar.gz.sha256
+    expire_in: 90 days

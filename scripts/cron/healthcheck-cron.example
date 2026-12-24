@@ -1,0 +1,6 @@
+# Hourly health check with log rotation-friendly output.
+# Install (as the deploy user):  crontab -e  and add:
+# 0 * * * * /home/amirziarati/projects/crash_reporting/regemoon-observability/scripts/healthcheck.sh >> /var/log/regemoon-crash-healthcheck.log 2>&1
+#
+# Nightly backup at 02:30 (keep off-host copies via your own sync/encryption):
+# 30 2 * * * /home/amirziarati/projects/crash_reporting/regemoon-observability/scripts/backup.sh >> /var/log/regemoon-crash-backup.log 2>&1
